@@ -23,7 +23,6 @@ import socket
 from typing import List
 
 import ray
-from transformers import AutoConfig
 
 
 def get_current_node_ip():
@@ -82,7 +81,9 @@ def get_default_aux_hidden_state_layer_ids(model_path: str) -> List[int]:
     Returns:
         List of 3 layer IDs: [1, num_layers // 2 - 1, num_layers - 4]
     """
-    config = AutoConfig.from_pretrained(model_path, trust_remote_code=True)
+    from angelspec.models.target.target_utils import load_hf_target_config
+
+    config = load_hf_target_config(model_path, trust_remote_code=True)
     config = getattr(config, "text_config", config)
     num_layers = config.num_hidden_layers
     return [1, num_layers // 2 - 1, num_layers - 4]

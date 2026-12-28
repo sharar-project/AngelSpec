@@ -374,6 +374,98 @@ def _hyv4_inner_forward(
     return hidden
 
 
+def _mistral5_inner_forward(
+    self,
+    input_ids,
+    positions,
+    intermediate_tensors=None,
+    inputs_embeds=None,
+):
+    """EAGLE3 forward for ``Mistral5Model`` (``mistral5``).
+
+    Captures pre-``attention_norm`` wide-residual readouts (3072-dim) at
+    ``aux_hidden_state_layers`` before each decoder block executes, and pre-norm
+    ``wide_residual_readout.read(residual_streams)`` at ``end_layer``, while
+    returning post-norm ``read_normed(residual_streams, self.norm)``.
+    """
+    from vllm.distributed import get_pp_group
+    from vllm.models.mistral.mistral5.nvidia.sp_residual import (
+        sp_residual_ops,
+        sp_shard,
+    )
+    from vllm.sequence import IntermediateTensors
+
+    want = list(getattr(self, "aux_hidden_state_layers", ()))
+    pp = get_pp_group()
+    if pp.is_first_rank:
+        hidden_states = (
+            inputs_embeds if inputs_embeds is not None else self.embed_input_ids(input_ids)
+        )
+        if self.residual_in_fp32:
+            hidden_states = hidden_states.float()
+        residual_streams = hidden_states.repeat(1, self.num_residual_streams)
+    else:
+        assert intermediate_tensors is not None
+        residual_streams = intermediate_tensors["hidden_states"]
+
+    aux = _restore_pp_aux_hidden_states(self, intermediate_tensors)
+    num_tokens = positions.shape[-1]
+    use_sp = (
+        pp.world_size == 1
+        and self.sp_residual is not None
+        and self.sp_residual.applies(num_tokens)
+    )
+    gather = None
+    if use_sp:
+        residual_streams = sp_shard(residual_streams)
+        gather, _ = sp_residual_ops(num_tokens)
+
+    def _capture_layer_input(layer_idx: int) -> None:
+        if layer_idx in want:
+            layer = self.layers[layer_idx]
+            val = layer.attention_wide_residual.read(residual_streams).to(
+                layer.input_layernorm.weight.dtype
+            )
+            aux[layer_idx] = gather(val) if gather is not None else val
+
+    block_input = None
+    if use_sp:
+        with self.sp_residual.active():
+            for idx in range(self.start_layer, self.end_layer):
+                _capture_layer_input(idx)
+                layer = self.layers[idx]
+                residual_streams, block_input = layer(
+                    positions, residual_streams, block_input, sp_residual=True
+                )
+    else:
+        for idx in range(self.start_layer, self.end_layer):
+            _capture_layer_input(idx)
+            layer = self.layers[idx]
+            residual_streams, block_input = layer(positions, residual_streams, block_input)
+
+    if not pp.is_last_rank:
+        tensors = {"hidden_states": residual_streams}
+        _add_pp_aux_hidden_states(tensors, self, aux)
+        return IntermediateTensors(tensors)
+
+    if self.end_layer in want:
+        final_pre_norm = self.wide_residual_readout.read(residual_streams).to(self.norm.weight.dtype)
+        aux[self.end_layer] = gather(final_pre_norm) if gather is not None else final_pre_norm
+
+    if use_sp:
+        assert block_input is not None and block_input[0][0] is not None
+        output = gather(block_input[0][0])
+    elif block_input is not None:
+        output = block_input[0][0]
+        assert output is not None
+    else:
+        output = self.wide_residual_readout.read_normed(residual_streams, self.norm)
+
+    if want:
+        return output, _ordered_pp_aux_hidden_states(self, aux)
+    return output
+
+
 # Map of model architecture -> injection spec. Each spec carries the candidate
 # module path(s), the inner Model / outer ForCausalLM class names, and a
 # model-specific ``forward`` override (see the note above). ``modules`` is an
@@ -439,6 +531,22 @@ _EAGLE3_TARGETS: dict[str, dict] = {
         "wrapper": True,
         "language_model_arch": "Qwen3MoeForCausalLM",
     },
+    "Mistral5ForCausalLM": {
+        "modules": [
+            "vllm.models.mistral.mistral5.nvidia.model",
+        ],
+        "causal_lm": "Mistral5ForCausalLM",
+        "inner_model": "Mistral5Model",
+        "forward": _mistral5_inner_forward,
+    },
+    "Mistral5ForConditionalGeneration": {
+        "modules": [
+            "vllm.models.mistral.mistral5.nvidia.model",
+        ],
+        "causal_lm": "Mistral5ForConditionalGeneration",
+        "wrapper": True,
+        "language_model_arch": "Mistral5ForCausalLM",
+    },
 }
 
 _injected_archs: set[str] = set()
@@ -452,6 +560,7 @@ _EXTRA_AUX_MODEL_TYPES: set[str] = {
     "hy_v4_flash",
     "glm_moe_dsa",
     "qwen3_omni_moe_text",
+    "mistral5",
 }
 _spec_validator_patched = False
 _extract_hidden_states_pp_patched = False

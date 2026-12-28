@@ -90,8 +90,24 @@ _COMPRESSED_CHECKPOINT_KEYS = {
 
 
 def load_target_config(model_path: str) -> dict:
-    """The target's raw ``config.json``."""
-    with open(os.path.join(model_path, "config.json")) as f:
+    """The target's raw ``config.json``, or parsed ``params.json`` for Mistral5 checkpoints."""
+    config_path = os.path.join(model_path, "config.json")
+    if os.path.exists(config_path):
+        with open(config_path) as f:
+            return json.load(f)
+    params_path = os.path.join(model_path, "params.json")
+    if os.path.exists(params_path):
+        with open(params_path) as f:
+            params = json.load(f)
+        from angelspec.models.target.mistral5_target import (
+            is_raw_mistral5_params,
+            parse_mistral5_params,
+        )
+
+        if is_raw_mistral5_params(params):
+            return parse_mistral5_params(params)
+        return params
+    with open(config_path) as f:
         return json.load(f)
 
 

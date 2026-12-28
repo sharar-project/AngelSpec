@@ -543,13 +543,21 @@ def load_training_dataset(args):
 
     Routes to :func:`load_megatron_bin_dataset` when ``train_data_path`` points
     at a Megatron ``.bin``/``.idx`` dataset (auto-detected) or when
-    ``args.data_format == "megatron_bin"``; otherwise to
-    :func:`load_conversation_dataset`. Both return the same list[dict] schema.
+    ``args.data_format == "megatron_bin"``; to :func:`load_qad_plan_dataset` /
+    :func:`load_qad_shards_dataset` for pre-tokenized QAD plan/shard datasets;
+    otherwise to :func:`load_conversation_dataset`. All return the same
+    ``list[dict]`` schema.
     """
     from angelspec.data.megatron_bin import (
         is_megatron_bin_path,
         load_megatron_bin_blend,
         load_megatron_bin_dataset,
+    )
+    from angelspec.data.qad_plan import (
+        is_qad_plan_path,
+        is_qad_shards_path,
+        load_qad_plan_dataset,
+        load_qad_shards_dataset,
     )
 
     if getattr(args, "bin_data_list", None):
@@ -561,6 +569,12 @@ def load_training_dataset(args):
     if fmt == "megatron_bin" or (fmt in (None, "auto") and is_megatron_bin_path(path)):
         logger.info("Using Megatron .bin/.idx loader (offline-packed SFT data)")
         return load_megatron_bin_dataset(args)
+    if fmt == "qad_plan" or (fmt in (None, "auto") and is_qad_plan_path(path)):
+        logger.info("Using QAD plan pre-tokenized dataset loader")
+        return load_qad_plan_dataset(args)
+    if fmt == "qad_shards" or (fmt in (None, "auto") and is_qad_shards_path(path)):
+        logger.info("Using QAD safetensors shards pre-tokenized dataset loader")
+        return load_qad_shards_dataset(args)
     return load_conversation_dataset(args)
 
 

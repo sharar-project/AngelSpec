@@ -35,8 +35,11 @@ from angelspec.utils.logging import logger
 class DatasetConfig:
     chat_template: str = "llama3"
     defer_tokenization: bool = False
-    # "megatron_bin" forces the offline-packed loader; anything else -> conversation jsonl.
+    # "megatron_bin", "qad_plan", or "qad_shards" forces that pre-tokenized loader;
+    # null/"auto" auto-detects from train_data_path, falling back to conversation jsonl.
     data_format: Optional[str] = None
+    # Cap on samples loaded from QAD plan/shard datasets (-1 = all samples).
+    qad_max_samples: int = -1
     # Weighted blend of Megatron sources: path to a text file whose lines are
     # "<weight> <prefix> <kind>" (kind "vlm" enables image-sidecar loading).
     # When set, overrides train_data_path (see load_megatron_bin_blend).

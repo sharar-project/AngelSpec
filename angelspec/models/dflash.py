@@ -1062,6 +1062,7 @@ class DFlashModel(nn.Module):
             self._target_kv_logged = True
             if not dist.is_initialized() or dist.get_rank() == 0:
                 rank = self._target_kv_latent_ref[0].kv_lora_rank
+                kind = getattr(self._target_kv_latent_ref[0], "context_kind", "MLA")
                 rms = " ".join(
                     f"{layer}={latent[..., :rank].float().pow(2).mean().sqrt():.3f}"
                     + (
@@ -1072,8 +1073,8 @@ class DFlashModel(nn.Module):
                     for layer, latent in by_layer.items()
                 )
                 logger.info(
-                    f"[target kv] draft layers read target layers {self.target_kv_layers}' MLA "
-                    f"latents as their context KV; latent / k_pe RMS per target layer: {rms}"
+                    f"[target kv] draft layers read target layers {self.target_kv_layers}' {kind} "
+                    f"context KV; first / second half RMS per target layer: {rms}"
                 )
         return [by_layer[layer] for layer in self.target_kv_layers]
 

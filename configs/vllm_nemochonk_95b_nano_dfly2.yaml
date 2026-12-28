@@ -1,0 +1,114 @@
+# NemoChonk-95B-Nano (Mistral5) DFly2 drafter recipe.
+#   Draft: dfly2_nemochonk_95b_nano (4 NoPE MQA layers, 16 Q heads, 1 KV head, head_dim=256,
+#          reusing target sparse-attention layers [22, 27, 32, 36], untied embeddings,
+#          MTP fusion on slot 0, hidden correction, and confidence head).
+# Requires NEMOCHONK_TARGET_MODEL, NEMOCHONK_TRAIN_DATA, and ANGELSPEC_RUN_DIR.
+model:
+  target_model_path: ${oc.env:NEMOCHONK_TARGET_MODEL}
+  draft_model_config: angelspec/config/dfly2_nemochonk_95b_nano_draft_config.json
+  embedding_key: tok_embeddings.weight
+  lm_head_key: output.weight
+  norm_key: norm.weight
+  trust_remote_code: true
+
+dataset:
+  train_data_path: ${oc.env:NEMOCHONK_TRAIN_DATA}
+  eval_data_path: null
+  chat_template: nemochonk
+  prompt_key: conversations
+  min_loss_tokens: 32  # >= 2 * dflash_block_size
+  num_proc: 16
+
+training:
+  training_num_nodes: 1
+  training_num_gpus_per_node: 8
+  attention_backend: flex_attention
+  micro_batch_size: 1
+  draft_accumulation_steps: 32
+  distributed_timeout_minutes: 30
+  optimizer_type: muon
+  muon_per_head: true
+  learning_rate: 5e-4
+  min_lr: 5e-5
+  lr_decay_style: cosine
+  warmup_ratio: 0.04
+  weight_decay: 0.01
+  muon_weight_decay: 0.1
+  adam_beta1: 0.9
+  adam_beta2: 0.95
+  max_grad_norm: 1.0
+  max_concurrent_batches: 1
+  prefetch_depth: 2
+  max_seq_length: 32768
+  num_epochs: 1
+  num_train_steps: null
+  seed: 42
+  gradient_checkpointing: true
+  dflash_packing: true
+  fsdp_strategy: FULL_SHARD
+  fsdp_reduce_dtype: float32
+  fsdp_backward_prefetch: true
+  train_env_vars: '{"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True,garbage_collection_threshold:0.8"}'
+  save_interval: 500
+  save_per_epoch: false
+  max_checkpoints: 2
+  continual_training: false
+  load_path: null
+  dflash_block_size: 8
+  dflash_num_anchors: 640
+  dflash_causal_attn: true
+  dflash_fp32_lm_head: true
+  dflash_loss_objective: dpace
+  dflash_dpace_alpha: 0.5
+  dflash_ce_loss_alpha: 0.0
+  dflash_l1_loss_alpha: 0.0
+  dflash_kl_loss_weight: 1.0
+  dflash_e2e_tv_loss_weight: 1.0
+  dflash_e2e_tv_vocab_chunk: 8192
+  dspark_confidence_head_alpha: 1.0
+  compile_model: false
+
+inference:
+  inference_num_gpus: 8
+  inference_num_gpus_per_engine: 8
+  inference_num_gpus_per_node: 8
+  inference_engine_type: vllm
+  store_last_hidden_states: true
+  max_sample_pool_size: 256
+  max_sample_pool_bytes: 256GB
+  inference_buffer_threshold: 32
+  inference_batch_size: 4
+  inference_fetch_batch: 1
+  vllm:
+    data_parallel_size: 1
+    tp_size: 8
+    pp_size: 1
+    nnodes: 1
+    mem_fraction_static: 0.85
+    disable_custom_all_reduce: false
+    init_timeout: 3600
+    extra_args:
+      max_model_len: 32768
+      enable_chunked_prefill: true
+      max_num_batched_tokens: 16384
+      enforce_eager: true
+      tokenizer_mode: mistral
+      config_format: mistral
+      load_format: mistral
+
+mooncake:
+  master_server_address: null
+  metadata_server: null
+  protocol: tcp
+  global_segment_size: 256GB
+  local_buffer_size: 16GB
+  enable_hard_pin: true
+
+output_dir: ${oc.env:ANGELSPEC_RUN_DIR}/dfly2_nemochonk_95b_nano
+cache_dir: ${oc.env:ANGELSPEC_RUN_DIR}/cache
+
+logging:
+  report_to: none
+
+debug:
+  enable_perf_metrics: true
