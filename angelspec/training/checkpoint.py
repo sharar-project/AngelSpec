@@ -743,7 +743,10 @@ def finalize_load(actor: Any, checkpoint_payload: dict[str, Any] | None) -> None
         if "torch" in rng_state:
             torch.set_rng_state(rng_state["torch"])
         if torch.cuda.is_available() and "cuda" in rng_state:
-            torch.cuda.set_rng_state_all(rng_state["cuda"])
+            cuda_states = rng_state["cuda"]
+            n_dev = torch.cuda.device_count()
+            for dev_idx in range(min(len(cuda_states), n_dev)):
+                torch.cuda.set_rng_state(cuda_states[dev_idx], dev_idx)
 
     metadata = checkpoint_payload.get("metadata") or {}
     iteration = checkpoint_payload.get("iteration")

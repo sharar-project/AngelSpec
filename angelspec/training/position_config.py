@@ -49,8 +49,13 @@ def configure_draft_positions(config, target_model_path):
         target = target_model_path
     else:
         path = Path(target_model_path) / "config.json"
+        params_path = Path(target_model_path) / "params.json"
         if path.is_file():
             target = json.loads(path.read_text())
+        elif params_path.is_file():
+            from angelspec.models.target.target_indexer import load_target_config
+
+            target = load_target_config(str(target_model_path))
         else:
             from transformers import AutoConfig
 

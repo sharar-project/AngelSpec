@@ -1,0 +1,124 @@
+# NemoChonk-95B-Nano (Mistral5) DFly2 drafter + Compact RoPE (sorted selected keys,
+# head_dim=256, theta=10000, indexer-only) — Last-4-GPU (2+2) from scratch.
+#   Run with CUDA_VISIBLE_DEVICES=4,5,6,7 (GPUs 0-3 remain completely free).
+#   Inference: 2 GPUs (1x TP2 vLLM engine)
+#   Training:  2 GPUs (DP2 FSDP FULL_SHARD, accum=64 => same 128 global batch)
+#   Data:      /data/ccchang/nemochonk/qad_train/data/v1 (all 125,963 on-policy sequences)
+#   Eval:      /data/ccchang/nemochonk/qad_train/data/heldout_kl (128 held-out sequences)
+model:
+  target_model_path: ${oc.env:NEMOCHONK_TARGET_MODEL,/data/ccchang/models/NemoChonk-Nano-95B-A7B-Preview}
+  draft_model_config: angelspec/config/dfly2_nemochonk_95b_nano_compact_rope_draft_config.json
+  embedding_key: tok_embeddings.weight
+  lm_head_key: output.weight
+  norm_key: norm.weight
+  trust_remote_code: true
+
+dataset:
+  train_data_path: ${oc.env:NEMOCHONK_TRAIN_DATA,/data/ccchang/nemochonk/qad_train/data/v1}
+  eval_data_path: ${oc.env:NEMOCHONK_EVAL_DATA,/data/ccchang/nemochonk/qad_train/data/heldout_kl}
+  data_format: auto
+  chat_template: nemochonk
+  prompt_key: conversations
+  min_loss_tokens: 32  # >= 2 * dflash_block_size
+  eval_interval: 100
+  num_proc: 16
+
+training:
+  training_num_nodes: 1
+  training_num_gpus_per_node: 2
+  attention_backend: flex_attention
+  micro_batch_size: 1
+  draft_accumulation_steps: 64
+  distributed_timeout_minutes: 30
+  optimizer_type: muon
+  muon_per_head: true
+  learning_rate: 5e-4
+  min_lr: 5e-5
+  lr_decay_style: cosine
+  warmup_ratio: 0.04
+  weight_decay: 0.01
+  muon_weight_decay: 0.1
+  adam_beta1: 0.9
+  adam_beta2: 0.95
+  max_grad_norm: 1.0
+  max_concurrent_batches: 1
+  prefetch_depth: 2
+  max_seq_length: 16512
+  num_epochs: 3
+  num_train_steps: null
+  seed: 42
+  gradient_checkpointing: true
+  dflash_packing: false
+  fsdp_strategy: FULL_SHARD
+  fsdp_reduce_dtype: float32
+  fsdp_backward_prefetch: true
+  train_env_vars: '{"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True,garbage_collection_threshold:0.8"}'
+  save_interval: 100
+  save_per_epoch: false
+  max_checkpoints: 3
+  continual_training: false
+  load_path: null
+  dflash_block_size: 8
+  dflash_num_anchors: 512
+  dflash_causal_attn: true
+  dflash_fp32_lm_head: true
+  dflash_loss_objective: dpace
+  dflash_dpace_alpha: 0.5
+  dflash_ce_loss_alpha: 0.0
+  dflash_l1_loss_alpha: 0.0
+  dflash_kl_loss_weight: 1.0
+  dflash_e2e_tv_loss_weight: 1.0
+  dflash_e2e_tv_vocab_chunk: 8192
+  dspark_confidence_head_alpha: 1.0
+  compile_model: false
+
+inference:
+  inference_num_gpus: 2
+  inference_num_gpus_per_engine: 2
+  inference_num_gpus_per_node: 4
+  inference_engine_type: vllm
+  store_last_hidden_states: true
+  max_sample_pool_size: 128
+  max_sample_pool_bytes: 64GB
+  inference_buffer_threshold: 32
+  inference_batch_size: 4
+  inference_fetch_batch: 1
+  vllm:
+    data_parallel_size: 1
+    tp_size: 2
+    pp_size: 1
+    nnodes: 1
+    mem_fraction_static: 0.85
+    disable_custom_all_reduce: false
+    init_timeout: 3600
+    max_model_len: 16512
+    extra_args:
+      enable_chunked_prefill: true
+      max_num_batched_tokens: 16384
+      enforce_eager: true
+      tokenizer_mode: mistral
+      config_format: mistral
+      load_format: mistral
+
+mooncake:
+  master_server_address: null
+  metadata_server: null
+  protocol: tcp
+  global_segment_size: 64GB
+  local_buffer_size: 8GB
+  enable_hard_pin: false
+  kv_lease_ttl_s: 3600
+
+output_dir: ${oc.env:ANGELSPEC_RUN_DIR,/ephemeral/ccchang/angelspec_run}/dfly2_nemochonk_95b_nano_compact_rope_2plus2
+cache_dir: ${oc.env:ANGELSPEC_RUN_DIR,/ephemeral/ccchang/angelspec_run}/cache
+
+logging:
+  report_to: wandb
+  use_wandb: true
+  wandb_project: ${oc.env:WANDB_PROJECT,nemochonk-dfly2}
+  wandb_group: ${oc.env:WANDB_GROUP,nemochonk_95b_nano_dfly2_compact_rope_2plus2_nopack}
+  wandb_dir: ${oc.env:ANGELSPEC_RUN_DIR,/ephemeral/ccchang/angelspec_run}/wandb
+  wandb_mode: online
+
+debug:
+  enable_perf_metrics: true

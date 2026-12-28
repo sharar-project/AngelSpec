@@ -267,13 +267,12 @@ class VllmEngine(InferenceEngine, RayActor):
                     f"Using default aux hidden state layer ids: {self.aux_hidden_state_layer_ids}"
                 )
 
-        from transformers import AutoConfig as _AC
-
+        from angelspec.models.target.target_utils import load_hf_target_config
         from angelspec.utils.hf_config_registry import register_extra_hf_configs
 
         register_extra_hf_configs()
 
-        _cfg = _AC.from_pretrained(
+        _cfg = load_hf_target_config(
             self.args.target_model_path,
             trust_remote_code=getattr(self.args, "trust_remote_code", True),
         )
@@ -584,6 +583,17 @@ class VllmEngine(InferenceEngine, RayActor):
         # shares it and stays in one uniform KV group. extra_args.block_size wins.
         engine_kwargs.setdefault("block_size", getattr(self.args, "vllm_block_size", 64))
 
+        from angelspec.models.target.target_utils import load_hf_target_config
+
+        _tgt_cfg = load_hf_target_config(
+            self.args.target_model_path,
+            trust_remote_code=getattr(self.args, "trust_remote_code", True),
+        )
+        _tgt_cfg = getattr(_tgt_cfg, "text_config", _tgt_cfg)
+        if getattr(_tgt_cfg, "model_type", None) == "mistral5":
+            for _k in ("tokenizer_mode", "config_format", "load_format"):
+                engine_kwargs.setdefault(_k, "mistral")
+
         if getattr(self.args, "vllm_enable_multimodal", False):
             mm_kwargs = getattr(self.args, "vllm_mm_processor_kwargs", None)
             if mm_kwargs:
@@ -730,9 +740,9 @@ class VllmEngine(InferenceEngine, RayActor):
         if max_len is None:
             return base
 
-        from transformers import AutoConfig
+        from angelspec.models.target.target_utils import load_hf_target_config
 
-        hf_cfg = AutoConfig.from_pretrained(
+        hf_cfg = load_hf_target_config(
             self.args.target_model_path,
             trust_remote_code=getattr(self.args, "trust_remote_code", True),
         )
@@ -1279,9 +1289,9 @@ class VllmEngine(InferenceEngine, RayActor):
         return out[0]
 
     def _get_hidden_size_from_engine(self) -> int:
-        from transformers import AutoConfig
+        from angelspec.models.target.target_utils import load_hf_target_config
 
-        config = AutoConfig.from_pretrained(
+        config = load_hf_target_config(
             self.args.target_model_path,
             trust_remote_code=getattr(self.args, "trust_remote_code", True),
         )

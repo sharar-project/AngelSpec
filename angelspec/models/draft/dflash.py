@@ -79,13 +79,15 @@ INDEXER_TYPES = ("full", "shared")
 #: dsv41_mla/glm53_mla can skip the TileLang kernel: "grouped" per list, or a flex block mask.
 DSA_BACKENDS = ("auto", "torch", "tilelang", "grouped", "flex_attention")
 KERNEL_FREE_DSA_BACKENDS = ("grouped", "flex_attention")
-KERNEL_FREE_DSA_TYPES = ("dsv41_mla", "glm53_mla")
+KERNEL_FREE_DSA_TYPES = ("dsv41_mla", "glm53_mla", "mistral5_mqa")
 #: Attention types whose context is an MLA latent in the target's own space:
 #: target_kv_layers hands them the target's latents, target_attn_init_layers copies the
 #: target's attention into them, and dsa_backend "tilelang" runs them on the sparse-MLA
 #: kernel, with these RoPE widths next to the 512-wide latent (inside it for dsv41_mla).
 TARGET_MLA_ROPE_DIMS = {"mla": 64, "glm53_mla": 0, "dsv41_mla": 64}
+TARGET_KV_REUSE_TYPES = (*TARGET_MLA_ROPE_DIMS, "mistral5_mqa")
 _TARGET_MLA_TYPES = " or ".join(repr(name) for name in TARGET_MLA_ROPE_DIMS)
+_TARGET_KV_REUSE_TYPES = " or ".join(repr(name) for name in TARGET_KV_REUSE_TYPES)
 #: Drafters built on DFlashDraftModel's own backbone (DFlashTrainer and its DSpark subclass).
 DFLASH_BACKBONE_MODEL_TYPES = ("dflash", "dspark", "dfly2")
 MTP_FUSION_MODES = ("slot0", "slot1", "broadcast")
@@ -418,10 +420,10 @@ class DFlashConfig(PretrainedConfig):
                 )
         if target_kv_layers is not None:
             check_target_layers("target_kv_layers", target_kv_layers)
-            if attention_type not in TARGET_MLA_ROPE_DIMS:
+            if attention_type not in TARGET_KV_REUSE_TYPES:
                 raise ValueError(
-                    "target_kv_layers reuses the target's MLA latent; set "
-                    f"attention_type={_TARGET_MLA_TYPES}"
+                    "target_kv_layers reuses the target's KV/latent; set "
+                    f"attention_type={_TARGET_KV_REUSE_TYPES}"
                 )
             if index_topk is not None:
                 raise ValueError(
@@ -535,10 +537,10 @@ class DFlashConfig(PretrainedConfig):
                         "target_attn_init_layers entries must be target layers in "
                         f"[0, {target_num_hidden_layers}), got {layer!r}"
                     )
-            if attention_type not in TARGET_MLA_ROPE_DIMS:
+            if attention_type not in TARGET_KV_REUSE_TYPES:
                 raise ValueError(
-                    "target_attn_init_layers copies the target's MLA; set "
-                    f"attention_type={_TARGET_MLA_TYPES}"
+                    "target_attn_init_layers copies the target's attention; set "
+                    f"attention_type={_TARGET_KV_REUSE_TYPES}"
                 )
             # DFlashTrainer.init_model applies it to the DFlash backbone's layers
             # (DSparkTrainer defers to it); DFly's layers are not wired for it.

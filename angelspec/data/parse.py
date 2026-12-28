@@ -44,6 +44,7 @@ __all__ = [
     "HarmonyParser",
     "KimiK25Parser",
     "MiniMaxParser",
+    "Mistral5Parser",
     "create_parser",
     "has_thinking_content",
 ]
@@ -107,6 +108,53 @@ class Parser(ABC):
         if self.tokenizer.pad_token_id is None:
             self.tokenizer.pad_token_id = self.tokenizer.unk_token_id
 
+    def _tokenize_with_loss_mask_spans(
+        self,
+        text: str,
+        max_length: int,
+        spans: List[Tuple[int, int]],
+        last_turn_only: bool = False,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Tokenize text and apply loss mask for explicit ``(start_char, end_char)`` spans."""
+        encoding = self.tokenizer(
+            text,
+            max_length=max_length,
+            truncation=True,
+            return_offsets_mapping=True,
+            return_tensors="pt",
+            add_special_tokens=False,
+        )
+        input_ids = encoding.input_ids[0]
+        loss_mask = torch.zeros(len(input_ids), dtype=torch.long)
+
+        if last_turn_only and spans:
+            spans = spans[-1:]
+        if not spans:
+            return input_ids, loss_mask
+
+        # Map each char span to a token range via the per-token offsets.
+        # start: a token belongs to the content only if it starts at/after
+        #   content_start; a token straddling the boundary stays with the prefix,
+        #   matching len(encode(text[:content_start])) — re-tokenizing the prefix
+        #   alone would split that straddling token off.
+        # end: count tokens whose end offset is <= content_end.
+        # Both offset arrays are non-decreasing over the truncated sequence.
+        start_offsets = encoding.offset_mapping[0][:, 0].numpy()
+        end_offsets = encoding.offset_mapping[0][:, 1].numpy()
+        n_tokens = len(input_ids)
+
+        for start_char, end_char in spans:
+            start_token_idx = int(np.searchsorted(start_offsets, start_char, side="left"))
+            end_token_idx = int(np.searchsorted(end_offsets, end_char, side="right"))
+
+            actual_start = min(start_token_idx, n_tokens)
+            actual_end = min(end_token_idx, n_tokens)
+
+            if actual_start < actual_end:
+                loss_mask[actual_start:actual_end] = 1
+
+        return input_ids, loss_mask
+
     def _tokenize_with_loss_mask(
         self,
         text: str,
@@ -123,45 +171,10 @@ class Parser(ABC):
         Args:
             last_turn_only: If True, only compute loss for the last assistant turn.
         """
-        encoding = self.tokenizer(
-            text,
-            max_length=max_length,
-            truncation=True,
-            return_offsets_mapping=True,
-            return_tensors="pt",
-            add_special_tokens=False,
+        spans = [(m.start(1), m.end(1)) for m in re.finditer(assistant_pattern, text)]
+        return self._tokenize_with_loss_mask_spans(
+            text, max_length, spans, last_turn_only=last_turn_only
         )
-        input_ids = encoding.input_ids[0]
-        loss_mask = torch.zeros(len(input_ids), dtype=torch.long)
-
-        matches = list(re.finditer(assistant_pattern, text))
-        if last_turn_only and matches:
-            matches = matches[-1:]
-        if not matches:
-            return input_ids, loss_mask
-
-        # Map each char span to a token range via the per-token offsets.
-        # start: a token belongs to the content only if it starts at/after
-        #   content_start; a token straddling the boundary stays with the prefix,
-        #   matching len(encode(text[:content_start])) — re-tokenizing the prefix
-        #   alone would split that straddling token off.
-        # end: count tokens whose end offset is <= content_end.
-        # Both offset arrays are non-decreasing over the truncated sequence.
-        start_offsets = encoding.offset_mapping[0][:, 0].numpy()
-        end_offsets = encoding.offset_mapping[0][:, 1].numpy()
-        n_tokens = len(input_ids)
-
-        for match in matches:
-            start_token_idx = int(np.searchsorted(start_offsets, match.start(1), side="left"))
-            end_token_idx = int(np.searchsorted(end_offsets, match.end(1), side="right"))
-
-            actual_start = min(start_token_idx, n_tokens)
-            actual_end = min(end_token_idx, n_tokens)
-
-            if actual_start < actual_end:
-                loss_mask[actual_start:actual_end] = 1
-
-        return input_ids, loss_mask
 
 
 class GeneralParser(Parser):
@@ -823,6 +836,125 @@ class MiniMaxParser(Parser):
         )
 
 
+class Mistral5Parser(GeneralParser):
+    """Parser for Mistral5 / NemoChonk models (``[INST]``, ``[/INST]``, ``[THINK]``,
+    ``[/THINK]``, ``</s>``).
+
+    Handles tekken-backed tokenizers that ship without ``tokenizer.chat_template`` or
+    ``pad_token_id``/``unk_token_id``, and renders ``reasoning_content`` into
+    ``[THINK]...[/THINK]``.
+    """
+
+    ASSISTANT_SPAN = re.compile(
+        r"(?:(?:\A|(?<=<s>)|(?<=</s>)|(?<=\[/SYSTEM_PROMPT\]))\s*\[INST\](?:(?!</s>)[\s\S])*\[/INST\]"
+        r"|(?<=\[/TOOL_RESULTS\]))"
+        r"([\s\S]*?(?:</s>|$))"
+    )
+
+    def _ensure_pad_token(self):
+        super()._ensure_pad_token()
+        if self.tokenizer.pad_token_id is None:
+            pad_id = None
+            if hasattr(self.tokenizer, "convert_tokens_to_ids"):
+                candidate = self.tokenizer.convert_tokens_to_ids("<pad>")
+                if isinstance(candidate, int) and candidate >= 0:
+                    pad_id = candidate
+            if pad_id is None:
+                pad_id = self.tokenizer.eos_token_id
+            if pad_id is not None:
+                self.tokenizer.pad_token_id = pad_id
+
+    @staticmethod
+    def _render_content(content) -> str:
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            parts = []
+            for item in content:
+                if isinstance(item, dict):
+                    if item.get("type") == "text":
+                        parts.append(item.get("text", ""))
+                    elif item.get("type") in ("image", "image_url"):
+                        parts.append("[IMG]")
+                else:
+                    parts.append(str(item))
+            return "".join(parts)
+        return "" if content is None else str(content)
+
+    def _format_with_spans(
+        self, conversation: "Conversation", **kwargs
+    ) -> Tuple[str, List[Tuple[int, int]]]:
+        add_generation_prompt = kwargs.get("add_generation_prompt", False)
+        bos = getattr(self.tokenizer, "bos_token", None) or "<s>"
+        parts = [bos]
+        offset = len(bos)
+        spans: List[Tuple[int, int]] = []
+        messages = list(conversation)
+
+        if messages and messages[0]["role"] == "system":
+            sys_text = self._render_content(messages[0].get("content", ""))
+            seg = f"[SYSTEM_PROMPT]{sys_text}[/SYSTEM_PROMPT]"
+            parts.append(seg)
+            offset += len(seg)
+            messages = messages[1:]
+        elif self.system_prompt:
+            seg = f"[SYSTEM_PROMPT]{self.system_prompt}[/SYSTEM_PROMPT]"
+            parts.append(seg)
+            offset += len(seg)
+
+        for msg in messages:
+            role = msg["role"]
+            content = self._render_content(msg.get("content", ""))
+            if role == "user":
+                seg = f"[INST]{content}[/INST]"
+                parts.append(seg)
+                offset += len(seg)
+            elif role == "assistant":
+                reasoning = msg.get("reasoning_content") or msg.get("thinking") or ""
+                if reasoning and "[THINK]" not in content:
+                    body = f"[THINK]{reasoning}[/THINK]{content}"
+                else:
+                    body = content
+                seg = f"{body}</s>"
+                spans.append((offset, offset + len(seg)))
+                parts.append(seg)
+                offset += len(seg)
+            elif role == "tool":
+                seg = f"[TOOL_RESULTS]{content}[/TOOL_RESULTS]"
+                parts.append(seg)
+                offset += len(seg)
+
+        if add_generation_prompt and self.chat_template.enable_thinking:
+            parts.append("[THINK]")
+
+        return "".join(parts), spans
+
+    def format(self, conversation: "Conversation", **kwargs) -> str:
+        if getattr(self.tokenizer, "chat_template", None):
+            return super().format(conversation, **kwargs)
+        text, _ = self._format_with_spans(conversation, **kwargs)
+        return text
+
+    def parse(
+        self,
+        conversation: "Conversation",
+        max_length: int,
+        preformatted: bool = False,
+        last_turn_only: bool = False,
+        **kwargs,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        self._ensure_pad_token()
+        if not preformatted and not getattr(self.tokenizer, "chat_template", None):
+            text, spans = self._format_with_spans(conversation, **kwargs)
+            return self._tokenize_with_loss_mask_spans(
+                text, max_length, spans, last_turn_only=last_turn_only
+            )
+        text = self._prepare_text(conversation, preformatted, **kwargs)
+        return self._tokenize_with_loss_mask(
+            text, max_length, self.ASSISTANT_SPAN.pattern, last_turn_only=last_turn_only
+        )
+
+
 def create_parser(tokenizer: PreTrainedTokenizer, chat_template: ChatTemplate) -> Parser:
     """Create the appropriate parser based on chat_template.parser_type."""
     if chat_template.parser_type == "general":
@@ -835,6 +967,8 @@ def create_parser(tokenizer: PreTrainedTokenizer, chat_template: ChatTemplate) -
         return Glm53Parser(tokenizer, chat_template)
     elif chat_template.parser_type == "dsv41":
         return Dsv41Parser(tokenizer, chat_template)
+    elif chat_template.parser_type == "mistral5":
+        return Mistral5Parser(tokenizer, chat_template)
     elif chat_template.parser_type == "thinking":
         return ThinkingParser(tokenizer, chat_template)
     elif chat_template.parser_type == "openai-harmony":

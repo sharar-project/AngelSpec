@@ -371,3 +371,16 @@ TEMPLATE_REGISTRY.register(
         image_layout="dsv41",
     ),
 )
+
+for _mistral5_name in ("nemochonk", "mistral5"):
+    TEMPLATE_REGISTRY.register(
+        name=_mistral5_name,
+        template=ChatTemplate(
+            assistant_header="[/INST]",
+            user_header="[INST]",
+            system_prompt=None,
+            end_of_turn_token="</s>",
+            parser_type="mistral5",
+            enable_thinking=True,
+        ),
+    )

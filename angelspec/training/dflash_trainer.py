@@ -380,14 +380,21 @@ class DFlashTrainer(DFlashOPDMixin, Trainer):
             init_attention_from_dsv41_target,
             is_dsv41_target,
         )
+        from angelspec.models.target.mistral5_target import (
+            init_attention_from_mistral5_target,
+            is_mistral5_target,
+        )
         from angelspec.models.target.target_attention_init import (
             init_attention_from_target,
         )
         from angelspec.models.target.target_indexer import load_target_config
 
         layers = target_layers_per_draft_layer(init_layers, len(draft_model.layers))
-        if is_dsv41_target(load_target_config(target_model_path)):
+        target_cfg = load_target_config(target_model_path)
+        if is_dsv41_target(target_cfg):
             init_attention_from_dsv41_target(draft_model, target_model_path, layers)
+        elif is_mistral5_target(target_cfg):
+            init_attention_from_mistral5_target(draft_model, target_model_path, layers)
         else:
             init_attention_from_target(draft_model, target_model_path, layers)
         logger.info(f"[Rank 0] draft attention initialized from target layers {layers}")
@@ -726,9 +733,9 @@ class DFlashTrainer(DFlashOPDMixin, Trainer):
                 not hasattr(config, "target_num_hidden_layers")
                 or config.target_num_hidden_layers is None
             ):
-                from transformers import AutoConfig
+                from angelspec.models.target.target_utils import load_hf_target_config
 
-                target_config = AutoConfig.from_pretrained(
+                target_config = load_hf_target_config(
                     target_model_path,
                     trust_remote_code=getattr(self.args, "trust_remote_code", True),
                 )
@@ -957,9 +964,9 @@ class DFlashTrainer(DFlashOPDMixin, Trainer):
                 f"(load_norm={load_norm}, norm={'yes' if self.target_lm_head.norm is not None else 'no'})"
             )
         else:
-            from transformers import AutoConfig
+            from angelspec.models.target.target_utils import load_hf_target_config
 
-            config = AutoConfig.from_pretrained(
+            config = load_hf_target_config(
                 target_model_path,
                 trust_remote_code=getattr(self.args, "trust_remote_code", True),
             )
@@ -990,13 +997,21 @@ class DFlashTrainer(DFlashOPDMixin, Trainer):
             Glm53TargetReuse,
             is_glm53_target,
         )
+        from angelspec.models.target.mistral5_target import (
+            Mistral5TargetReuse,
+            is_mistral5_target,
+        )
         from angelspec.models.target.target_indexer import load_target_config
 
         target = load_target_config(target_model_path)
         cls = (
             DSV41TargetReuse
             if is_dsv41_target(target)
-            else Glm53TargetReuse if is_glm53_target(target) else None
+            else Glm53TargetReuse
+            if is_glm53_target(target)
+            else Mistral5TargetReuse
+            if is_mistral5_target(target)
+            else None
         )
         reuse = None
         if cls is not None:
