@@ -384,7 +384,11 @@ def _mistral5_inner_forward(
 
     aux = _restore_pp_aux_hidden_states(self, intermediate_tensors)
     num_tokens = positions.shape[-1]
-    use_sp = self.sp_residual is not None and self.sp_residual.applies(num_tokens)
+    use_sp = (
+        pp.world_size == 1
+        and self.sp_residual is not None
+        and self.sp_residual.applies(num_tokens)
+    )
     gather = None
     if use_sp:
         residual_streams = sp_shard(residual_streams)

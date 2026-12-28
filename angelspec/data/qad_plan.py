@@ -325,7 +325,10 @@ def load_qad_plan_dataset(args) -> list[dict[str, Any]]:
             return prompts
         except Exception as exc:
             corrupt_path = f"{cache_path}.corrupt.{int(time.time())}"
-            os.replace(cache_path, corrupt_path)
+            try:
+                os.replace(cache_path, corrupt_path)
+            except OSError:
+                pass
             logger.warning(f"Corrupt QAD plan cache moved to {corrupt_path}; rebuilding: {exc}")
 
     t0 = time.time()
@@ -392,9 +395,18 @@ def load_qad_plan_dataset(args) -> list[dict[str, Any]]:
         if all_token_chunks
         else np.empty(0, dtype=np.int64)
     )
-    rows_for_cache = [
-        (data_id, packed, row_meta, a, b) for _, data_id, packed, row_meta, a, b in indexed_meta
-    ]
+    seen_ids: set[str] = set()
+    rows_for_cache = []
+    for plan_idx, data_id, packed, row_meta, a, b in indexed_meta:
+        if data_id in seen_ids:
+            candidate = f"{data_id}#{plan_idx}"
+            suffix = 1
+            while candidate in seen_ids:
+                candidate = f"{data_id}#{plan_idx}_{suffix}"
+                suffix += 1
+            data_id = candidate
+        seen_ids.add(data_id)
+        rows_for_cache.append((data_id, packed, row_meta, a, b))
     prompts = [
         {
             "data_id": data_id,
@@ -438,6 +450,7 @@ def load_qad_shards_dataset(args) -> list[dict[str, Any]]:
     prompts: list[dict[str, Any]] = []
     skip_counts: dict[str, int] = defaultdict(int)
     seen_ids: set[str] = set()
+    row_idx = 0
 
     for sf in shard_files:
         with safe_open(str(sf), framework="np") as h:
@@ -468,8 +481,13 @@ def load_qad_shards_dataset(args) -> list[dict[str, Any]]:
             )
             data_id = base_id
             if data_id in seen_ids:
-                data_id = f"{base_id}#{len(prompts)}"
+                suffix = row_idx
+                data_id = f"{base_id}#{suffix}"
+                while data_id in seen_ids:
+                    suffix += 1
+                    data_id = f"{base_id}#{suffix}"
             seen_ids.add(data_id)
+            row_idx += 1
 
             entry, reason = _build_sample_entry(
                 data_id,

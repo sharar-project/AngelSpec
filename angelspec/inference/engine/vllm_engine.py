@@ -281,6 +281,7 @@ class VllmEngine(InferenceEngine, RayActor):
             _cfg = _resolve_lm_text_config(_cfg)
 
         _model_type = getattr(_cfg, "model_type", None)
+        self._target_model_type = _model_type
 
         if _model_type in ("deepseek_v41", "deepseek_v41_text") and _engram_cpu_offload(self.args):
             ensure_host_pin_headroom(
@@ -583,16 +584,15 @@ class VllmEngine(InferenceEngine, RayActor):
         # shares it and stays in one uniform KV group. extra_args.block_size wins.
         engine_kwargs.setdefault("block_size", getattr(self.args, "vllm_block_size", 64))
 
-        from angelspec.models.target.target_utils import load_hf_target_config
-
-        _tgt_cfg = load_hf_target_config(
-            self.args.target_model_path,
-            trust_remote_code=getattr(self.args, "trust_remote_code", True),
-        )
-        _tgt_cfg = getattr(_tgt_cfg, "text_config", _tgt_cfg)
-        if getattr(_tgt_cfg, "model_type", None) == "mistral5":
-            for _k in ("tokenizer_mode", "config_format", "load_format"):
-                engine_kwargs.setdefault(_k, "mistral")
+        if getattr(self, "_target_model_type", None) == "mistral5":
+            _model_path = self.args.target_model_path
+            if (
+                os.path.isdir(_model_path)
+                and os.path.isfile(os.path.join(_model_path, "params.json"))
+                and not os.path.isfile(os.path.join(_model_path, "config.json"))
+            ):
+                for _k in ("tokenizer_mode", "config_format", "load_format"):
+                    engine_kwargs.setdefault(_k, "mistral")
 
         if getattr(self.args, "vllm_enable_multimodal", False):
             mm_kwargs = getattr(self.args, "vllm_mm_processor_kwargs", None)

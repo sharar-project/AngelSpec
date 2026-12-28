@@ -263,6 +263,8 @@ class DFlashConfig(PretrainedConfig):
         dsa_backend: str = "torch",
         dsa_fp8_indexer: bool = False,
         indexer_types: Optional[List[str]] = None,
+        compact_rope_theta: float = 0.0,
+        compact_rope_dim: Optional[int] = None,
         image_start_token_id: Optional[int] = None,
         image_end_token_id: Optional[int] = None,
         image_newline_token_id: Optional[int] = None,
@@ -907,6 +909,8 @@ class DFlashConfig(PretrainedConfig):
         self.dsa_backend = dsa_backend
         self.dsa_fp8_indexer = dsa_fp8_indexer
         self.indexer_types = indexer_types
+        self.compact_rope_theta = compact_rope_theta
+        self.compact_rope_dim = compact_rope_dim
 
         # M-RoPE is switched on the way the Hy4 flash target and vLLM's uses_mrope
         # read it: an mrope_section inside rope_parameters. Without one the

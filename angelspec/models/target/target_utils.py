@@ -42,7 +42,11 @@ def load_hf_target_config(
         config_path = os.path.join(model_path, "config.json")
         params_path = os.path.join(model_path, "params.json")
         if not os.path.isfile(config_path) and os.path.isfile(params_path):
-            return PretrainedConfig.from_dict(load_target_config(model_path))
+            from angelspec.models.target.mistral5_target import is_mistral5_target
+
+            cfg = load_target_config(model_path)
+            if is_mistral5_target(cfg):
+                return PretrainedConfig.from_dict(cfg)
     return AutoConfig.from_pretrained(
         model_path, cache_dir=cache_dir, trust_remote_code=trust_remote_code
     )
@@ -259,11 +263,7 @@ class TargetLMHead(nn.Module):
             )
 
             return Glm5NextTextRMSNorm(self.config.hidden_size, eps=self.config.rms_norm_eps)
-        if model_type == "deepseek_v41":
-            from angelspec.models.draft.dsv41_mla import DSV41RMSNorm
-
-            return DSV41RMSNorm(self.config.hidden_size, eps=self.config.rms_norm_eps)
-        if model_type == "mistral5":
+        if model_type in ("deepseek_v41", "mistral5"):
             from angelspec.models.draft.dsv41_mla import DSV41RMSNorm
 
             return DSV41RMSNorm(self.config.hidden_size, eps=self.config.rms_norm_eps)

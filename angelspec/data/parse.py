@@ -846,9 +846,9 @@ class Mistral5Parser(GeneralParser):
     """
 
     ASSISTANT_SPAN = re.compile(
-        r"(?:(?:\A|(?<=<s>)|(?<=</s>)|(?<=\[/SYSTEM_PROMPT\]))\s*\[INST\](?:(?!</s>)[\s\S])*\[/INST\]"
+        r"(?:(?:\A|(?<=<s>)|(?<=</s>)|(?<=\[/SYSTEM_PROMPT\]))\s*\[INST\](?:(?!</s>|\[/INST\])[\s\S])*\[/INST\]"
         r"|(?<=\[/TOOL_RESULTS\]))"
-        r"([\s\S]*?(?:</s>|$))"
+        r"([\s\S]*?(?:</s>|(?=\[TOOL_RESULTS\])|$))"
     )
 
     def _ensure_pad_token(self):

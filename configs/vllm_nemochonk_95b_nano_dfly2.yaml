@@ -2,10 +2,9 @@
 #   Draft: dfly2_nemochonk_95b_nano (4 NoPE MQA layers, 16 Q heads, 1 KV head, head_dim=256,
 #          reusing target sparse-attention layers [22, 27, 32, 36], untied embeddings,
 #          MTP fusion on slot 0, hidden correction, and confidence head).
-# Requires NEMOCHONK_TRAIN_DATA and ANGELSPEC_RUN_DIR (NEMOCHONK_TARGET_MODEL defaults to
-# /data/ccchang/models/NemoChonk-Nano-95B-A7B-Preview).
+# Requires NEMOCHONK_TARGET_MODEL, NEMOCHONK_TRAIN_DATA, and ANGELSPEC_RUN_DIR.
 model:
-  target_model_path: ${oc.env:NEMOCHONK_TARGET_MODEL,/data/ccchang/models/NemoChonk-Nano-95B-A7B-Preview}
+  target_model_path: ${oc.env:NEMOCHONK_TARGET_MODEL}
   draft_model_config: angelspec/config/dfly2_nemochonk_95b_nano_draft_config.json
   embedding_key: tok_embeddings.weight
   lm_head_key: output.weight
@@ -13,7 +12,7 @@ model:
   trust_remote_code: true
 
 dataset:
-  train_data_path: ${oc.env:NEMOCHONK_TRAIN_DATA,/path/to/train.jsonl}
+  train_data_path: ${oc.env:NEMOCHONK_TRAIN_DATA}
   eval_data_path: null
   chat_template: nemochonk
   prompt_key: conversations
@@ -105,8 +104,8 @@ mooncake:
   local_buffer_size: 16GB
   enable_hard_pin: true
 
-output_dir: ${oc.env:ANGELSPEC_RUN_DIR,./outputs}/dfly2_nemochonk_95b_nano
-cache_dir: ${oc.env:ANGELSPEC_RUN_DIR,./outputs}/cache
+output_dir: ${oc.env:ANGELSPEC_RUN_DIR}/dfly2_nemochonk_95b_nano
+cache_dir: ${oc.env:ANGELSPEC_RUN_DIR}/cache
 
 logging:
   report_to: none

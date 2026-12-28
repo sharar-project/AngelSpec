@@ -809,28 +809,39 @@ def _validate_mistral5_target_reuse(args, draft_model_config, target_config: dic
     )
 
     num_layers = draft_model_config.num_hidden_layers
-    needed = set()
+    kv_layers = list(
+        dict.fromkeys(
+            target_layers_per_draft_layer(
+                getattr(draft_model_config, "target_kv_layers", None), num_layers
+            )
+            or []
+        )
+    )
     union_layers = getattr(draft_model_config, "target_index_union_layers", None)
-    for field in ("target_kv_layers", "target_index_layer"):
-        if field == "target_index_layer" and union_layers is not None:
-            layers = list(dict.fromkeys(int(x) for x in union_layers))
-            check_field = "target_index_union_layers"
-        else:
-            layers = [
-                layer
-                for layer in dict.fromkeys(
-                    target_layers_per_draft_layer(getattr(draft_model_config, field, None), num_layers)
-                    or []
+    if union_layers is not None:
+        index_layers = list(dict.fromkeys(int(x) for x in union_layers))
+    else:
+        index_layers = [
+            layer
+            for layer in dict.fromkeys(
+                target_layers_per_draft_layer(
+                    getattr(draft_model_config, "target_index_layer", None), num_layers
                 )
-                if layer is not None
-            ]
-            check_field = field
-        for layer in layers:
-            check_mistral5_reuse_layer(target_config, layer, check_field)
-        if layers:
-            check_mistral5_reuse_compatible(target_config, draft_model_config, check_field)
-        needed.update(layers)
-    needed = sorted(needed)
+                or []
+            )
+            if layer is not None
+        ]
+    for layer in kv_layers:
+        check_mistral5_reuse_layer(target_config, layer, "target_kv_layers")
+    for layer in index_layers:
+        check_mistral5_reuse_layer(
+            target_config,
+            layer,
+            "target_index_union_layers" if union_layers is not None else "target_index_layer",
+        )
+    if kv_layers:
+        check_mistral5_reuse_compatible(target_config, draft_model_config, "target_kv_layers")
+    needed = sorted(set(kv_layers) | set(index_layers))
     captured = set(getattr(args, "aux_hidden_states_layers", None) or [])
     missing = [layer - 1 for layer in needed if layer - 1 not in captured]
     if missing:

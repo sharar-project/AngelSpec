@@ -26,8 +26,6 @@ from angelspec.models.draft.mistral5_mqa import Mistral5DraftMQAAttention
 from angelspec.models.dspark import DSparkModel
 from angelspec.models.target.dsv41_target import rms_norm
 from angelspec.models.target.mistral5_target import (
-    Mistral5TargetIndexer,
-    Mistral5TargetKVLatent,
     Mistral5TargetReuse,
     check_mistral5_reuse_layer,
     fp8_kv_cache_round_trip,
@@ -38,7 +36,7 @@ from angelspec.models.target.mistral5_target import (
     ue8m0_fp8_quant,
 )
 from angelspec.models.target.target_indexer import load_target_config
-from angelspec.models.target.target_utils import TargetLMHead
+from angelspec.models.target.target_utils import TargetLMHead, load_hf_target_config
 from angelspec.training.optimizer import BF16Optimizer, muon_head_rows
 from angelspec.utils.misc import get_default_aux_hidden_state_layer_ids
 
@@ -71,7 +69,8 @@ def _import_train_entry_validators():
     )
 
 ROOT = Path(__file__).resolve().parents[1]
-REAL_NEMOCHONK_DIR = Path("/data/ccchang/models/NemoChonk-Nano-95B-A7B-Preview")
+_REAL_NEMOCHONK_ENV = os.environ.get("NEMOCHONK_TARGET_MODEL")
+REAL_NEMOCHONK_DIR = Path(_REAL_NEMOCHONK_ENV) if _REAL_NEMOCHONK_ENV else None
 NEMOCHONK_PATTERN = "M-M-M*EMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEM*EMEM-M-"
 
 
@@ -227,7 +226,7 @@ def _write_synthetic_mistral5_ckpt(
     return tensors
 
 
-def test_shipped_draft_config_and_training_yaml(tmp_path):
+def test_shipped_draft_config_and_training_yaml(tmp_path, monkeypatch):
     draft_cfg = AutoDraftModelConfig.from_file(
         str(ROOT / "angelspec/config/dfly2_nemochonk_95b_nano_draft_config.json")
     )
@@ -258,9 +257,12 @@ def test_shipped_draft_config_and_training_yaml(tmp_path):
     )
     (tmp_path / "params.json").write_text(json.dumps(params))
 
+    monkeypatch.setenv("NEMOCHONK_TARGET_MODEL", str(tmp_path))
+    monkeypatch.setenv("NEMOCHONK_TRAIN_DATA", str(tmp_path / "train.jsonl"))
+    monkeypatch.setenv("ANGELSPEC_RUN_DIR", str(tmp_path / "run"))
+
     cfg = load_config(
         str(ROOT / "configs/vllm_nemochonk_95b_nano_dfly2.yaml"),
-        cli_args=[f"model.target_model_path={tmp_path}", "output_dir=/tmp/nemochonk_out"],
     )
     args = config_to_flat_args(cfg)
     assert args.embedding_key == "tok_embeddings.weight"
@@ -305,7 +307,7 @@ def test_nemochonk_params_folding_and_sublayer_mapping():
     with pytest.raises(ValueError, match="full_attention"):
         check_mistral5_reuse_layer(parsed, 0, "target_kv_layers")
 
-    if REAL_NEMOCHONK_DIR.is_dir():
+    if REAL_NEMOCHONK_DIR is not None and REAL_NEMOCHONK_DIR.is_dir():
         real_cfg = load_target_config(str(REAL_NEMOCHONK_DIR))
         assert is_mistral5_target(real_cfg)
         assert real_cfg["num_hidden_layers"] == 40
@@ -367,9 +369,8 @@ def test_mistral5_target_reuse_indexer_kv_and_attn_init_parity(tmp_path):
         tensors[f"layers.{sub}.attention.wv.qscale_weight"],
     )
     ref_k, ref_v = fp8_kv_cache_round_trip(F.linear(normed, wk), F.linear(normed, wv))
-    # head_dim=64 in synthetic test (<128 group), wait: _FP8_GROUP is 128! Let's test head_dim=256 below.
     assert kv_out.shape == (2, 16, 128)
-    del ref_k, ref_v
+    torch.testing.assert_close(kv_out, torch.cat([ref_k, ref_v], dim=-1))
 
     # Test with real head_dim=256 & dim=256 so per-128 FP8 KV cache rounding matches 1:1.
     ckpt2 = tmp_path / "full_hd256"
@@ -757,7 +758,7 @@ def test_nemochonk_chat_template_and_parser():
         assert tmpl.parser_type == "mistral5"
         assert tmpl.end_of_turn_token == "</s>"
 
-    if REAL_NEMOCHONK_DIR.is_dir():
+    if REAL_NEMOCHONK_DIR is not None and REAL_NEMOCHONK_DIR.is_dir():
         from transformers import AutoTokenizer
 
         tok = AutoTokenizer.from_pretrained(str(REAL_NEMOCHONK_DIR))
@@ -830,8 +831,6 @@ def test_flex_sparse_mqa_attention_cuda_short_query():
 
 def test_qad_plan_and_shards_loaders(tmp_path):
     """Verify QAD plan.jsonl and safetensors shards loaders produce exact input_ids & packed_loss_mask."""
-    from types import SimpleNamespace
-
     import numpy as np
     from safetensors.numpy import save_file
 
@@ -1032,4 +1031,224 @@ def test_mistral5_mqa_compact_rope_parity_permutation_and_grad():
                 assert p.grad is not None and torch.isfinite(p.grad).all(), f"bad grad for {name}"
 
 
+def test_mistral5_parser_assistant_span_multiturn_and_tools():
+    """Standalone test (no real checkpoint): Mistral5Parser.ASSISTANT_SPAN with tools, preformatted, and last_turn_only."""
+
+    class _CharTokenizer:
+        bos_token = "<s>"
+        eos_token = "</s>"
+        eos_token_id = 2
+        pad_token_id = 0
+        chat_template = None
+
+        def __call__(
+            self,
+            text,
+            max_length=4096,
+            truncation=True,
+            return_offsets_mapping=True,
+            return_tensors="pt",
+            add_special_tokens=False,
+        ):
+            chars = list(text)[:max_length] if truncation else list(text)
+            ids = torch.tensor([[ord(c) for c in chars]], dtype=torch.long)
+            offsets = torch.tensor([[(i, i + 1) for i in range(len(chars))]], dtype=torch.long)
+            return SimpleNamespace(input_ids=ids, offset_mapping=offsets)
+
+        @staticmethod
+        def decode(ids):
+            return "".join(chr(i) for i in ids)
+
+    tok = _CharTokenizer()
+    parser = create_parser(tok, TEMPLATE_REGISTRY.get("nemochonk"))
+    assert isinstance(parser, Mistral5Parser)
+
+    preformatted_text = (
+        "<s>[SYSTEM_PROMPT]Be helpful.[/SYSTEM_PROMPT]"
+        "[INST]What is 2+2?[/INST]"
+        "[THINK]use calc[/THINK][TOOL_CALLS]calc(2+2)"
+        "[TOOL_RESULTS]4[/TOOL_RESULTS]"
+        "[THINK]got 4[/THINK]The answer is 4.</s>"
+        "[INST]And 3+3?[/INST]"
+        "The answer is 6.</s>"
+    )
+    input_ids, loss_mask = parser.parse(preformatted_text, max_length=2048, preformatted=True)
+    supervised = tok.decode(input_ids[loss_mask == 1].tolist())
+    assert "[THINK]use calc[/THINK][TOOL_CALLS]calc(2+2)" in supervised
+    assert "[THINK]got 4[/THINK]The answer is 4.</s>" in supervised
+    assert "The answer is 6.</s>" in supervised
+    assert "[TOOL_RESULTS]" not in supervised
+    assert "4[/TOOL_RESULTS]" not in supervised
+    assert "[INST]" not in supervised
+    assert "What is 2+2?" not in supervised
+    assert "And 3+3?" not in supervised
+
+    # last_turn_only=True should supervise only the final assistant span.
+    input_ids_last, loss_mask_last = parser.parse(
+        preformatted_text, max_length=2048, preformatted=True, last_turn_only=True
+    )
+    supervised_last = tok.decode(input_ids_last[loss_mask_last == 1].tolist())
+    assert supervised_last == "The answer is 6.</s>"
+
+    # Greedy [/INST] regression: two [INST]...[/INST] turns without </s> between them
+    # must not swallow the first assistant response into the [INST] header match.
+    no_eos_text = "<s>[INST]u1[/INST]a1</s>[INST]u2[/INST]a2</s>"
+    spans = [m.group(1) for m in Mistral5Parser.ASSISTANT_SPAN.finditer(no_eos_text)]
+    assert spans == ["a1</s>", "a2</s>"]
+
+
+def test_non_mistral5_params_json_rejected_by_loaders(tmp_path):
+    """Non-Mistral5 params.json-only dirs must not be misidentified as Mistral5."""
+    from tools.convert_to_hf import _generate_config_from_target
+
+    (tmp_path / "params.json").write_text(
+        json.dumps({"dim": 4096, "n_layers": 32, "n_heads": 32, "vocab_size": 32000})
+    )
+    assert not is_mistral5_target(load_target_config(str(tmp_path)))
+
+    with pytest.raises((OSError, ValueError)):
+        load_hf_target_config(str(tmp_path))
+
+    with pytest.raises((OSError, ValueError)):
+        _generate_config_from_target(str(tmp_path), str(tmp_path / "out_config.json"))
+
+
+def test_parse_mistral5_params_max_pos_and_amax_floor_defaults():
+    """Verify max_position_embeddings without max_seq_len, default 1e-10 amax floors, and zero qscale."""
+    params = _synthetic_mistral5_params()
+    params["max_position_embeddings"] = 32768
+    params.pop("max_seq_len", None)
+    parsed = parse_mistral5_params(params)
+    assert parsed["max_position_embeddings"] == 32768
+    assert parsed["dsa_fp8_indexer_k_amax_floor"] == pytest.approx(1e-10)
+    assert parsed["dsa_fp8_indexer_q_amax_floor"] == pytest.approx(1e-10)
+
+    # Zero qscale must not produce NaN/Inf in mxfp8_quant_dequant.
+    weight = torch.randn(4, 32, dtype=torch.bfloat16)
+    qscale = torch.zeros(4, 1, dtype=torch.float32)
+    out = mxfp8_quant_dequant(weight, qscale)
+    assert torch.isfinite(out).all()
+    assert (out == 0).all()
+
+
+def test_qad_plan_and_shards_duplicate_data_id_deduplication(tmp_path):
+    """Verify duplicate data_ids are deduplicated across repeated and skipped rows."""
+    import numpy as np
+    from safetensors.numpy import save_file
+
+    from angelspec.data.qad_plan import load_qad_plan_dataset, load_qad_shards_dataset
+
+    corpus_path = tmp_path / "corpus.jsonl"
+    rec = {
+        "id": "dup-conv",
+        "turns": [
+            {"prompt_token_ids": [1, 2, 3, 4], "completion_token_ids": [5, 6, 7, 8]},
+        ],
+    }
+    line = (json.dumps(rec) + "\n").encode()
+    corpus_path.write_bytes(line)
+
+    plan_dir = tmp_path / "dup_plan"
+    plan_dir.mkdir()
+    (plan_dir / "plan_meta.json").write_text(
+        json.dumps(
+            {
+                "corpus": [{"path": str(corpus_path), "size": len(line), "mtime": 0.0}],
+                "max_len": 64,
+                "min_completion": 2,
+            }
+        )
+    )
+    item = {
+        "f": 0,
+        "o": 0,
+        "id": "dup-conv",
+        "src": "unit",
+        "eff": "low",
+        "seg": 0,
+        "turns": [0],
+        "len": 8,
+        "ntgt": 4,
+        "cut": False,
+        "shard": 0,
+    }
+    (plan_dir / "plan.jsonl").write_text("\n".join(json.dumps(item) for _ in range(3)) + "\n")
+    plan_args = SimpleNamespace(
+        train_data_path=str(plan_dir),
+        max_seq_length=32,
+        min_seq_length=0,
+        min_loss_tokens=2,
+        drop_overlength=False,
+        cache_dir=str(tmp_path / "cache"),
+        num_proc=1,
+        qad_max_samples=-1,
+    )
+    plan_samples = load_qad_plan_dataset(plan_args)
+    plan_ids = [s["data_id"] for s in plan_samples]
+    assert len(plan_ids) == 3
+    assert len(set(plan_ids)) == 3
+
+    # Shards with repeated IDs where the middle duplicate is skipped (low_loss).
+    shard_dir = tmp_path / "dup_shards"
+    (shard_dir / "shards").mkdir(parents=True)
+    save_file(
+        {
+            "tokens": np.array(
+                [1, 2, 3, 4, 5, 6, 1, 2, 3, 4, 5, 6, 1, 2, 3, 4, 5, 6], dtype=np.int32
+            ),
+            "seq_cu": np.array([0, 6, 12, 18], dtype=np.int64),
+            "tgt_cu": np.array([0, 3, 4, 7], dtype=np.int64),
+            "tgt_pos": np.array([3, 4, 5, 5, 3, 4, 5], dtype=np.int32),
+        },
+        str(shard_dir / "shards" / "shard_00000.safetensors"),
+        metadata={
+            "meta": json.dumps(
+                [
+                    {"id": "dup-conv", "src": "unit", "eff": "low", "seg": 0},
+                    {"id": "dup-conv", "src": "unit", "eff": "low", "seg": 0},
+                    {"id": "dup-conv", "src": "unit", "eff": "low", "seg": 0},
+                ]
+            )
+        },
+    )
+    shard_args = SimpleNamespace(
+        train_data_path=str(shard_dir),
+        max_seq_length=32,
+        min_seq_length=0,
+        min_loss_tokens=2,
+        drop_overlength=False,
+        qad_max_samples=-1,
+    )
+    shard_samples = load_qad_shards_dataset(shard_args)
+    shard_ids = [s["data_id"] for s in shard_samples]
+    assert len(shard_ids) == 2
+    assert len(set(shard_ids)) == 2
+
+
+def test_compact_rope_validation_errors():
+    """Verify compact_rope_theta validation (<0 / NaN) and flex_attention rejection."""
+    base_cfg = dict(
+        hidden_size=128,
+        intermediate_size=256,
+        num_hidden_layers=1,
+        num_attention_heads=16,
+        num_key_value_heads=1,
+        head_dim=256,
+        vocab_size=64,
+        num_target_layers=1,
+        target_hidden_size=128,
+        target_num_hidden_layers=4,
+        target_layer_ids=[1],
+        mask_token_id=63,
+        attention_type="mistral5_mqa",
+        dsa_backend="grouped",
+    )
+    for bad_theta in (-1.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="compact_rope_theta"):
+            Mistral5DraftMQAAttention(DFly2Config(**base_cfg, compact_rope_theta=bad_theta))
+
+    with pytest.raises(ValueError, match="grouped"):
+        Mistral5DraftMQAAttention(
+            DFly2Config(**{**base_cfg, "dsa_backend": "flex_attention"}, compact_rope_theta=10000.0)
+        )
 

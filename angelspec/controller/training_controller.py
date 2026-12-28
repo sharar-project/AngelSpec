@@ -603,6 +603,7 @@ class AsyncTrainingController:
         eval_args.train_data_path = eval_data_path
         eval_args.bin_data_list = None
         eval_args.data_format = None  # route by the eval path itself
+        eval_args.qad_max_samples = -1
         eval_args.max_seq_length = eval_max_seq_length(args)
         eval_args.min_seq_length = 0
         eval_prompt_key = getattr(args, "eval_prompt_key", None)

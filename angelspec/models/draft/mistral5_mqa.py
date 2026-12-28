@@ -4,6 +4,7 @@ and separate-K/V sparse attention over ``[context_K; draft_K]`` and
 ``[context_V; draft_V]``.
 """
 
+import math
 from typing import Optional
 
 import torch
@@ -372,7 +373,12 @@ class Mistral5DraftMQAAttention(nn.Module):
 
         self.scaling = self.head_dim**-0.5
         self.dsa_backend = resolve_dsa_backend(config)
-        self.compact_rope_theta = float(getattr(config, "compact_rope_theta", 0.0) or 0.0)
+        raw_theta = getattr(config, "compact_rope_theta", 0.0)
+        self.compact_rope_theta = 0.0 if raw_theta is None else float(raw_theta)
+        if not math.isfinite(self.compact_rope_theta) or self.compact_rope_theta < 0.0:
+            raise ValueError(
+                f"compact_rope_theta must be finite and >= 0, got {self.compact_rope_theta!r}"
+            )
         compact_rope_dim = getattr(config, "compact_rope_dim", None)
         self.compact_rope_dim = (
             self.head_dim if compact_rope_dim is None else int(compact_rope_dim)
@@ -390,7 +396,8 @@ class Mistral5DraftMQAAttention(nn.Module):
             if self.dsa_backend == "flex_attention":
                 raise ValueError(
                     "compact_rope_theta > 0 is not supported with dsa_backend='flex_attention'; "
-                    "use dsa_backend='grouped' or 'torch'"
+                    "under DFlashModel, use dsa_backend='grouped' (or 'auto', which resolves to "
+                    "'grouped' for sparse targets)"
                 )
 
     def muon_head_rows(self) -> dict:
@@ -464,7 +471,8 @@ class Mistral5DraftMQAAttention(nn.Module):
         else:
             if self.compact_rope_theta > 0.0:
                 raise NotImplementedError(
-                    "compact_rope_theta > 0 requires sparse_kv_indices"
+                    "compact_rope_theta > 0 requires sparse_kv_indices "
+                    "(under DFlashModel, use dsa_backend='grouped' or 'auto' with a sparse target)"
                 )
             q_t = q.transpose(1, 2)
             k_t = k.transpose(1, 2)

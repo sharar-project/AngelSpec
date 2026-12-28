@@ -19,7 +19,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from safetensors import safe_open
 
-from angelspec.models.target.dsv41_target import index_logits, rms_norm
+from angelspec.models.target.dsv41_target import _deep_gemm_mqa_logits, index_logits, rms_norm
 from angelspec.models.target.target_indexer import (
     _text_config,
     document_starts,
@@ -111,9 +111,12 @@ def parse_mistral5_params(params: dict) -> dict:
     layer_types, ffn_layer_types = parse_hybrid_layer_pattern(pattern)
     sublayer_to_block, block_to_mixer_sublayer = sublayer_mapping(pattern)
 
-    max_pos = max(
-        int(params.get("max_position_embeddings") or 0),
-        int(params.get("max_seq_len") or 128_000),
+    max_pos = (
+        max(
+            int(params.get("max_position_embeddings") or 0),
+            int(params.get("max_seq_len") or 0),
+        )
+        or 128_000
     )
     out: dict = {
         "model_type": MISTRAL5_MODEL_TYPE,
@@ -163,8 +166,10 @@ def parse_mistral5_params(params: dict) -> dict:
         out["dsa_fp8_indexer"] = bool(dsa.get("fp8_indexer", True))
         out["dsa_fp8_kv_cache"] = bool(dsa.get("fp8_kv_cache", False))
         out["dsa_fp8_kv_cache_scale_floor"] = float(dsa.get("fp8_kv_cache_scale_floor") or 0.0)
-        out["dsa_fp8_indexer_k_amax_floor"] = float(dsa.get("fp8_indexer_k_amax_floor") or 0.0)
-        out["dsa_fp8_indexer_q_amax_floor"] = float(dsa.get("fp8_indexer_q_amax_floor") or 0.0)
+        k_amax_floor = dsa.get("fp8_indexer_k_amax_floor")
+        q_amax_floor = dsa.get("fp8_indexer_q_amax_floor")
+        out["dsa_fp8_indexer_k_amax_floor"] = 1e-10 if k_amax_floor is None else float(k_amax_floor)
+        out["dsa_fp8_indexer_q_amax_floor"] = 1e-10 if q_amax_floor is None else float(q_amax_floor)
         sharing_str = dsa.get("sharing")
         if sharing_str is not None:
             sublayer_sharing = _expand_sharing_pattern(sharing_str.split(","), len(pattern))
@@ -297,7 +302,8 @@ def mxfp8_quant_dequant(weight: torch.Tensor, qscale: torch.Tensor) -> torch.Ten
         )
     bm, bn = weight.shape[0] // m, weight.shape[1] // n
     scale_f32 = qscale.float().view(m, 1, n, 1)
-    scaled = weight.float().view(m, bm, n, bn) / scale_f32
+    inv_scale = torch.where(scale_f32 == 0.0, 0.0, 1.0 / scale_f32)
+    scaled = weight.float().view(m, bm, n, bn) * inv_scale
     q = scaled.clamp(-_FP8_MAX, _FP8_MAX).to(torch.float8_e4m3fn)
     return (q.float() * scale_f32).reshape_as(weight).to(torch.bfloat16)
 
@@ -348,7 +354,12 @@ def _mistral5_index_logits(
 ) -> torch.Tensor:
     """Compute indexer scores matching ``Mistral5Indexer`` (pads heads to 32 for DeepGEMM)."""
     heads = q_fp8.shape[1]
-    if q_fp8.is_cuda and q_fp8.dtype == torch.float8_e4m3fn and heads < _DEEPGEMM_MIN_HEADS:
+    if (
+        q_fp8.is_cuda
+        and q_fp8.dtype == torch.float8_e4m3fn
+        and heads < _DEEPGEMM_MIN_HEADS
+        and _deep_gemm_mqa_logits() is not None
+    ):
         pad = _DEEPGEMM_MIN_HEADS - heads
         q_in = F.pad(q_fp8, (0, 0, 0, pad))
         w_in = F.pad(weights_scaled, (0, pad))
@@ -364,13 +375,13 @@ class Mistral5TargetReader:
     def __init__(self, model_path: str, device: str = "cpu"):
         self.model_path = model_path
         self.device = device
-        index_files = glob.glob(os.path.join(model_path, "*.index.json"))
+        index_files = sorted(glob.glob(os.path.join(model_path, "*.index.json")))
         self._handles: Dict[str, object] = {}
         if index_files:
             with open(index_files[0]) as f:
                 self.weight_map: Dict[str, str] = json.load(f)["weight_map"]
         else:
-            files = glob.glob(os.path.join(model_path, "*.safetensors"))
+            files = sorted(glob.glob(os.path.join(model_path, "*.safetensors")))
             if len(files) != 1:
                 raise FileNotFoundError(
                     f"Expected an index.json or single .safetensors file in {model_path}"
@@ -538,8 +549,10 @@ class Mistral5TargetReuse(nn.Module):
             bool(text.get("dsa_fp8_kv_cache", False)) if quantize is None else bool(quantize)
         )
         self.fp8_kv_cache_scale_floor = float(text.get("dsa_fp8_kv_cache_scale_floor", 0.0))
-        self.q_amax_floor = float(text.get("dsa_fp8_indexer_q_amax_floor", 0.0))
-        self.k_amax_floor = float(text.get("dsa_fp8_indexer_k_amax_floor", 0.0))
+        q_floor = text.get("dsa_fp8_indexer_q_amax_floor")
+        k_floor = text.get("dsa_fp8_indexer_k_amax_floor")
+        self.q_amax_floor = 1e-10 if q_floor is None else float(q_floor)
+        self.k_amax_floor = 1e-10 if k_floor is None else float(k_floor)
 
         block_to_sublayer = text["block_to_mixer_sublayer"]
         self.block_to_sublayer = {

@@ -302,14 +302,14 @@ def _deep_gemm_mqa_logits():
     try:
         import vllm.utils.deep_gemm as deep_gemm_mod
         from vllm.utils.deep_gemm import fp8_fp4_mqa_logits, has_deep_gemm
-    except Exception:
-        kernel = None
-    else:
+
         # Older builds take ``clean_logits`` there and return full-width rows.
         packed = "max_seqlen_k" in inspect.signature(fp8_fp4_mqa_logits).parameters
         is_supported = getattr(deep_gemm_mod, "is_deep_gemm_supported", None)
         supported = has_deep_gemm() and (True if is_supported is None else is_supported())
         kernel = fp8_fp4_mqa_logits if packed and supported else None
+    except Exception:
+        kernel = None
     logger.info(
         "target reuse: index scores from "
         + ("vLLM's DeepGEMM kernel" if kernel is not None else "the torch fallback")

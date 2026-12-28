@@ -172,34 +172,45 @@ def _detect_model_dir(input_dir: str) -> str:
 def _generate_config_from_target(
     target_model_path: str, output_path: str, trust_remote_code: bool = False
 ) -> str:
+    mistral5_cfg = None
     if (
         os.path.isdir(target_model_path)
         and not os.path.isfile(os.path.join(target_model_path, "config.json"))
         and os.path.isfile(os.path.join(target_model_path, "params.json"))
     ):
+        from angelspec.models.target.mistral5_target import is_mistral5_target
         from angelspec.models.target.target_indexer import load_target_config
 
-        logger.info("Auto-generating draft model config from Mistral5 params.json at %s", target_model_path)
-        target_cfg = load_target_config(target_model_path)
+        candidate_cfg = load_target_config(target_model_path)
+        if is_mistral5_target(candidate_cfg):
+            mistral5_cfg = candidate_cfg
+
+    if mistral5_cfg is not None:
+        logger.info(
+            "Auto-generating default 1-layer DFly2 draft model config from Mistral5 "
+            "params.json at %s (pass --config for multi-layer or custom drafter configs)",
+            target_model_path,
+        )
         config_dict = {
             "architectures": ["DFly2DraftModel"],
             "model_type": "dfly2",
             "model_arch": "dflash",
             "layer_arch": "dflash",
-            "hidden_size": target_cfg["hidden_size"],
-            "intermediate_size": target_cfg["hidden_size"] * 3,
+            "hidden_size": mistral5_cfg["hidden_size"],
+            "intermediate_size": mistral5_cfg["hidden_size"] * 3,
             "num_hidden_layers": 1,
-            "num_attention_heads": target_cfg["num_attention_heads"],
-            "num_key_value_heads": target_cfg["num_key_value_heads"],
-            "head_dim": target_cfg["head_dim"],
-            "vocab_size": target_cfg["vocab_size"],
-            "draft_vocab_size": target_cfg["vocab_size"],
-            "max_position_embeddings": target_cfg["max_position_embeddings"],
-            "rms_norm_eps": target_cfg["rms_norm_eps"],
+            "num_attention_heads": mistral5_cfg["num_attention_heads"],
+            "num_key_value_heads": mistral5_cfg["num_key_value_heads"],
+            "head_dim": mistral5_cfg["head_dim"],
+            "vocab_size": mistral5_cfg["vocab_size"],
+            "draft_vocab_size": mistral5_cfg["vocab_size"],
+            "max_position_embeddings": mistral5_cfg["max_position_embeddings"],
+            "rms_norm_eps": mistral5_cfg["rms_norm_eps"],
+            "target_num_hidden_layers": mistral5_cfg["num_hidden_layers"],
             "hidden_act": "silu",
             "tie_word_embeddings": False,
             "attention_type": "mistral5_mqa",
-            "dtype": target_cfg.get("torch_dtype", "bfloat16"),
+            "dtype": mistral5_cfg.get("torch_dtype", "bfloat16"),
         }
     else:
         from angelspec.config.utils import generate_draft_model_config
